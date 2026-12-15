@@ -1,3 +1,4 @@
+{-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
@@ -5,13 +6,17 @@
 module Test.Common (
   module X,
   QC (..),
+  genByteArray,
+  genByteString,
+  genLazyByteString,
+  genShortByteString,
 ) where
 
 import Data.Array.Byte (ByteArray (..))
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.ByteString.Short.Internal as SBS (ShortByteString (..))
-import Data.MemPack.Buffer (byteArrayFromShortByteString)
 import Data.Primitive.Array (Array)
 import Data.Primitive.PrimArray (PrimArray (..), primArrayFromList)
 import Data.Primitive.Types (Prim)
@@ -20,11 +25,29 @@ import qualified Data.Vector.Generic as VG (fromList)
 import qualified Data.Vector.Primitive as VP (Vector (..), drop)
 import qualified Data.Vector.Storable as VS (Storable, Vector, drop)
 import GHC.Exts (fromList)
-import System.Random.Stateful
 import Test.Hspec as X
 import Test.Hspec.QuickCheck as X
 import Test.QuickCheck as X
 import Test.QuickCheck.Gen (Gen (MkGen))
+#if MIN_VERSION_random(1,3,0)
+import System.Random (
+  uniformByteArray,
+  )
+import System.Random.Stateful (
+  runStateGen_,
+  uniformByteStringM,
+  uniformShortByteStringM,
+ )
+#else
+import Data.MemPack.Buffer (byteArrayFromShortByteString)
+import Control.Monad.ST (runST)
+import System.Random.Stateful (
+  StatefulGen (..),
+  runStateGen_,
+  uniformByteStringM,
+ )
+import Data.Primitive.ByteArray (copyByteArray, newPinnedByteArray, unsafeFreezeByteArray)
+#endif
 
 data QC = QC
 
@@ -45,20 +68,17 @@ instance StatefulGen QC Gen where
 
 #if !MIN_VERSION_QuickCheck(2,17,0)
 instance Arbitrary ByteArray where
-  arbitrary = qcByteArray . getNonNegative =<< arbitrary
-
-qcByteArray :: Int -> Gen ByteArray
-qcByteArray n = byteArrayFromShortByteString <$> qcShortByteString n
+  arbitrary = genByteArray . getNonNegative =<< arbitrary
 #endif
 
 instance Arbitrary ByteString where
-  arbitrary = qcByteString . getNonNegative =<< arbitrary
+  arbitrary = genByteString . getNonNegative =<< arbitrary
 
 instance Arbitrary SBS.ShortByteString where
-  arbitrary = qcShortByteString . getNonNegative =<< arbitrary
+  arbitrary = genShortByteString . getNonNegative =<< arbitrary
 
 instance Arbitrary BSL.ByteString where
-  arbitrary = BSL.fromChunks <$> arbitrary
+  arbitrary = genLazyByteString . getNonNegative =<< arbitrary
 
 instance Arbitrary T.Text where
   arbitrary = T.pack <$> arbitrary
@@ -79,12 +99,46 @@ instance (VS.Storable a, Arbitrary a) => Arbitrary (VS.Vector a) where
     v <- VG.fromList <$> arbitrary
     frequency [(5, pure v), (5, flip VS.drop v . getNonNegative <$> arbitrary)]
 
-qcByteString :: Int -> Gen ByteString
-qcByteString n = uniformByteStringM (fromIntegral n) QC
-
-qcShortByteString :: Int -> Gen SBS.ShortByteString
+-- | This is an efficient `ByteArray` generator, that produces both pinned and unpinned arrays.
+genByteArray :: Int -> Gen ByteArray
 #if MIN_VERSION_random(1,3,0)
-qcShortByteString n = uniformShortByteStringM (fromIntegral n) QC
+genByteArray n = do
+  isPinned <- arbitrary
+  MkGen $ \r _ -> fst $ uniformByteArray isPinned n r
 #else
-qcShortByteString n = uniformShortByteString (fromIntegral n) QC
+genByteArray n = do
+  alternate <- elements [id, toPinned]
+  alternate . byteArrayFromShortByteString <$> genShortByteString n
+  where
+    toPinned :: ByteArray -> ByteArray
+    toPinned ba = runST $ do
+      mba <- newPinnedByteArray n
+      copyByteArray mba 0 ba 0 n
+      unsafeFreezeByteArray mba
+#endif
+
+-- | This is an efficient `ByteString` generator, that also exercises sliced representation
+genByteString :: Int -> Gen BS.ByteString
+genByteString n = do
+  beforeSlice <- choose (0, 16)
+  afterSlice <- choose (0, 16)
+  BS.take n . BS.drop beforeSlice
+    <$> MkGen (\r _ -> runStateGen_ r $ uniformByteStringM (beforeSlice + n + afterSlice))
+
+-- | This is an efficient lazy `ByteString` generator, that produces many small chunks
+genLazyByteString :: Int -> Gen BSL.ByteString
+genLazyByteString = go []
+  where
+    go !acc k
+      | k <= 0 = pure (BSL.fromChunks acc)
+      | otherwise = do
+          c <- choose (1, k)
+          chunk <- genByteString c
+          go (chunk : acc) (k - c)
+
+genShortByteString :: Int -> Gen SBS.ShortByteString
+#if MIN_VERSION_random(1,3,0)
+genShortByteString n = MkGen $ \r _ -> runStateGen_ r $ uniformShortByteStringM n
+#else
+genShortByteString n = MkGen $ \r _ -> runStateGen_ r $ uniformShortByteString n
 #endif
