@@ -1077,20 +1077,17 @@ instance MemPack BSL.ByteString where
 instance MemPack Text where
 #if MIN_VERSION_text(2,0,0)
   packedByteCount (Text _ _ byteCount) = packedByteCount (Length byteCount) + byteCount
+  {-# INLINE packedByteCount #-}
   packM (Text (T.ByteArray ba#) (I# offset#) len@(I# len#)) = do
     packM (Length len)
     I# curPos# <- state $ \i -> (i, i + len)
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# offset# mba# curPos# len#)
-#else
-  -- FIXME: This is very inefficient and hopefully will be fixed at some point.  It requires some
-  -- clever change to the MemPack interface in order to allow memoization between `packedByteCount`
-  -- and `packM`
-  packedByteCount = packedByteCount . T.encodeUtf8
-  packM = packM . T.encodeUtf8
-#endif
-  {-# INLINE packedByteCount #-}
   {-# INLINE packM #-}
+#else
+  sizedPackM txt = sizedPackM (T.encodeUtf8 txt)
+  {-# INLINE sizedPackM #-}
+#endif
   unpackM = do
     bs <- unpackM
     case T.decodeUtf8' bs of
