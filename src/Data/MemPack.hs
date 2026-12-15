@@ -327,14 +327,13 @@ instance MemPack Bool where
 
 instance MemPack a => MemPack (Maybe a) where
   typeName = "Maybe " ++ typeName @a
-  packedByteCount = \case
-    Nothing -> packedTagByteCount
-    Just a -> packedTagByteCount + packedByteCount a
-  {-# INLINE packedByteCount #-}
-  packM = \case
-    Nothing -> packTagM 0
-    Just a -> packTagM 1 >> packM a
-  {-# INLINE packM #-}
+  sizedPackM = \case
+    Nothing -> (# packedTagByteCount, packTagM 0 #)
+    Just a ->
+      case sizedPackM a of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 1 >> packer #)
+  {-# INLINE sizedPackM #-}
   unpackM =
     unpackTagM >>= \case
       0 -> pure Nothing
@@ -344,14 +343,16 @@ instance MemPack a => MemPack (Maybe a) where
 
 instance (MemPack a, MemPack b) => MemPack (Either a b) where
   typeName = "Either " ++ typeName @a ++ " " ++ typeName @b
-  packedByteCount = \case
-    Left a -> packedTagByteCount + packedByteCount a
-    Right b -> packedTagByteCount + packedByteCount b
-  {-# INLINE packedByteCount #-}
-  packM = \case
-    Left a -> packTagM 0 >> packM a
-    Right b -> packTagM 1 >> packM b
-  {-# INLINE packM #-}
+  sizedPackM = \case
+    Left a ->
+      case sizedPackM a of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 0 >> packer #)
+    Right b ->
+      case sizedPackM b of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 1 >> packer #)
+  {-# INLINE sizedPackM #-}
   unpackM =
     unpackTagM >>= \case
       0 -> Left <$> unpackM
