@@ -1,5 +1,9 @@
 # Changelog for `mempack`
 
+## 0.2.2.0
+
+* Add `sizedPackM`
+
 ## 0.2.1.0
 
 * Support building with `wasm`

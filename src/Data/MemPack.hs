@@ -233,11 +233,21 @@ failUnpack e = Unpack $ \_ -> lift $ failT (toSomeError e)
 
 -- | Efficient serialization interface that operates directly on memory buffers.
 class MemPack a where
+  {-# MINIMAL (sizedPackM | (packedByteCount, packM)), unpackM #-}
+
   -- | Name of the type that is being deserialized for error reporting. Default
   -- implementation relies on `Typeable`.
   typeName :: String
   default typeName :: Typeable a => String
   typeName = show (typeRep (Proxy @a))
+
+  -- | This is a combination of `packedByteCount` and `packM`. It usually does not need to be
+  -- specified, however, for packing some types there needs to be an expensive step that is shared
+  -- by both of those functions. In order to avoid duplicating such copmputation, with the help of
+  -- this function the result of such computation can be shared.
+  sizedPackM :: a -> (# Int, Pack s () #)
+  sizedPackM a = (# packedByteCount a, packM a #)
+  {-# INLINE sizedPackM #-}
 
   -- | Report the exact size in number of bytes that packed version of this type will
   -- occupy. It is very important to get this right, otherwise `packM` will result in a
@@ -245,10 +255,18 @@ class MemPack a where
   --
   -- prop> packedByteCount a == bufferByteCount (pack a)
   packedByteCount :: a -> Int
+  packedByteCount a =
+    case sizedPackM a of
+      (# byteCount, _ #) -> byteCount
+  {-# INLINE packedByteCount #-}
 
   -- | Write binary representation of a type into the `MutableByteArray` which can be
   -- accessed with `ask`, whenever direct operations on it are necessary.
   packM :: a -> Pack s ()
+  packM a =
+    case sizedPackM a of
+      (# _, packer #) -> packer
+  {-# INLINE packM #-}
 
   -- | Read binary representation of the type directly from the buffer, which can be
   -- accessed with `ask` when necessary.
@@ -1178,7 +1196,8 @@ packByteArray ::
   a ->
   ByteArray
 packByteArray isPinned a =
-  packWithByteArray isPinned (typeName @a) (packedByteCount a) (packM a)
+  let !(# byteCount, packer #) = sizedPackM a
+   in packWithByteArray isPinned (typeName @a) byteCount packer
 {-# INLINE packByteArray #-}
 
 -- | Allocate a `MutableByteArray` and run the supplied `Pack` action on it. Freezes the
@@ -1207,7 +1226,8 @@ packMutableByteArray ::
   a ->
   ST s (MutableByteArray s)
 packMutableByteArray isPinned a =
-  packWithMutableByteArray isPinned (typeName @a) (packedByteCount a) (packM a)
+  let !(# byteCount, packer #) = sizedPackM a
+   in packWithMutableByteArray isPinned (typeName @a) byteCount packer
 {-# INLINE packMutableByteArray #-}
 
 -- | Allocate a `MutableByteArray` and run the supplied `Pack` action on it.
