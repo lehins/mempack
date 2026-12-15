@@ -2,6 +2,9 @@
 
 ## 0.2.2.0
 
+* Add `packWithBuffer`
+* Add `unpackSizedByteArrayM`, `packByteArrayM`, `unpackByteArrayM`
+* Deprecate `unpackByteArray` and `unpackByteArrayLen`
 * Add `unpackWith`, `unpackWithFail`, `unpackMonadFail`, `unpackWithMonadFail`, `unpackWithError` and `unpackWithLeftOver`
 * Add `unpackLeftOverT` and `unpackWithLeftOverT`
 * Add `sizedPackM`

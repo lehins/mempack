@@ -24,20 +24,29 @@
 -- Portability : non-portable
 module Data.MemPack (
   Pack (..),
+  packLiftST,
   Unpack (..),
+  unpackLiftST,
   MemPack (..),
 
   -- * Packing
-  pack,
-  packBuffer,
-  packByteString,
-  packShortByteString,
 
-  -- ** Generalized
+  -- ** ByteArray
+  pack,
   packByteArray,
   packWithByteArray,
+
+  -- ** Any `Buffer`
+  packBuffer,
+  packWithBuffer,
+
+  -- ** MutableByteArray
   packMutableByteArray,
   packWithMutableByteArray,
+
+  -- * ByteString
+  packByteString,
+  packShortByteString,
 
   -- ** Helpers
   packIncrement,
@@ -59,14 +68,19 @@ module Data.MemPack (
 
   -- ** Helpers
   failUnpack,
-  unpackByteArray,
-  unpackByteArrayLen,
+  unpackSizedByteArrayM,
+
+  -- * Specialized packers
+  packByteArrayM,
+  unpackByteArrayM,
   packByteStringM,
   unpackByteStringM,
   packLazyByteStringM,
   unpackLazyByteStringM,
-  packLiftST,
-  unpackLiftST,
+
+  -- *** Deprecated
+  unpackByteArray,
+  unpackByteArrayLen,
 
   -- * Helper packers
   VarLen (..),
@@ -77,7 +91,7 @@ module Data.MemPack (
   unknownTagM,
   packedTagByteCount,
 
-  -- * Internal utilities
+  -- * Utilities
   replicateTailM,
   lift_#,
   st_,
@@ -978,7 +992,7 @@ instance MemPack ByteArray where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = unpackByteArray False
+  unpackM = unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
 instance (Typeable a, Prim a) => MemPack (PrimArray a) where
@@ -993,7 +1007,7 @@ instance (Typeable a, Prim a) => MemPack (PrimArray a) where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = (\(ByteArray ba#) -> PrimArray ba#) <$> unpackByteArray False
+  unpackM = (\(ByteArray ba#) -> PrimArray ba#) <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
 #if !MIN_VERSION_primitive(0,8,0)
@@ -1009,7 +1023,7 @@ instance MemPack Prim.ByteArray where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = (\(ByteArray ba#) -> Prim.ByteArray ba#) <$> unpackByteArray False
+  unpackM = (\(ByteArray ba#) -> Prim.ByteArray ba#) <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 #endif
 
@@ -1020,7 +1034,7 @@ instance MemPack ShortByteString where
   {-# INLINE packedByteCount #-}
   packM = packM . byteArrayFromShortByteString
   {-# INLINE packM #-}
-  unpackM = byteArrayToShortByteString <$> unpackByteArray False
+  unpackM = byteArrayToShortByteString <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
 instance MemPack ByteString where
@@ -1030,7 +1044,7 @@ instance MemPack ByteString where
   {-# INLINE packedByteCount #-}
   packM bs = packM (Length (bufferByteCount bs)) >> packByteStringM bs
   {-# INLINE packM #-}
-  unpackM = pinnedByteArrayToByteString <$> unpackByteArray True
+  unpackM = pinnedByteArrayToByteString <$> unpackSizedByteArrayM True
   {-# INLINE unpackM #-}
 
 {- FOURMOLU_DISABLE -}
@@ -1085,18 +1099,36 @@ instance MemPack Text where
   {-# INLINE unpackM #-}
 {- FOURMOLU_ENABLE -}
 
+-- | Unpack a `ByteArray`, where the size is also unpacked from the buffer. This is the
+-- implementation used for defining `unpackM` for `ByteArray`, `ByteString` and `ShortByteString`
+--
+-- @since 0.2.2
+unpackSizedByteArrayM :: Buffer b => Bool -> Unpack s b ByteArray
+unpackSizedByteArrayM isPinned = unpackByteArrayM isPinned . unLength =<< unpackM
+{-# INLINE unpackSizedByteArrayM #-}
+
 -- | This is the implementation of `unpackM` for `ByteArray`, `ByteString` and `ShortByteString`
 unpackByteArray :: Buffer b => Bool -> Unpack s b ByteArray
-unpackByteArray isPinned = unpackByteArrayLen isPinned . unLength =<< unpackM
+unpackByteArray = unpackSizedByteArrayM
 {-# INLINE unpackByteArray #-}
+{-# DEPRECATED unpackByteArray "In favor of more consistently named `unpackSizedByteArrayM`" #-}
 
--- | Unpack a `ByteArray` with supplied number of bytes.
+-- | Pack a `ByteArray`
 --
--- Similar to `unpackByteArray`, except it does not unpack a length.
+-- @since 0.2.2
+packByteArrayM :: ByteArray -> Pack s ()
+packByteArrayM ba@(ByteArray ba#) = do
+  let !len@(I# len#) = bufferByteCount ba
+  I# curPos# <- state $ \i -> (i, i + len)
+  MutableByteArray mba# <- ask
+  lift_# (copyByteArray# ba# 0# mba# curPos# len#)
+{-# INLINE packByteArrayM #-}
+
+-- | Unpack a `ByteArray` with supplied pinnedness and number of bytes.
 --
--- @since 0.1.1
-unpackByteArrayLen :: Buffer b => Bool -> Int -> Unpack s b ByteArray
-unpackByteArrayLen isPinned len@(I# len#) = do
+-- @since 0.2.2
+unpackByteArrayM :: Buffer b => Bool -> Int -> Unpack s b ByteArray
+unpackByteArrayM isPinned len@(I# len#) = do
   I# curPos# <- guardAdvanceUnpack len
   buf <- ask
   pure $! runST $ do
@@ -1106,7 +1138,17 @@ unpackByteArrayLen isPinned len@(I# len#) = do
       (\ba# off# -> st_ (copyByteArray# ba# (curPos# +# off#) mba# 0# len#))
       (\addr# -> st_ (copyAddrToByteArray# (addr# `plusAddr#` curPos#) mba# 0# len#))
     freezeMutableByteArray mba
+{-# INLINE unpackByteArrayM #-}
+
+-- | Unpack a `ByteArray` with supplied number of bytes.
+--
+-- Similar to `unpackByteArray`, except it does not unpack a length.
+--
+-- @since 0.1.1
+unpackByteArrayLen :: Buffer b => Bool -> Int -> Unpack s b ByteArray
+unpackByteArrayLen = unpackByteArrayM
 {-# INLINE unpackByteArrayLen #-}
+{-# DEPRECATED unpackByteArrayLen "In favor of more consistently named `unpackByteArrayM`" #-}
 
 -- | Increment the offset counter of `Pack` monad by then number of `packedByteCount` and
 -- return the starting offset.
@@ -1179,6 +1221,24 @@ packBuffer a =
   case packByteArray (bufferHasToBePinned @b) a of
     ByteArray ba -> mkBuffer ba
 {-# INLINE packBuffer #-}
+
+-- | Same as `packBuffer`, but with ability to supply any custom `Pack`er, instead of using `MemPack` instance.
+--
+-- @since 0.2.2
+packWithBuffer ::
+  forall b.
+  (Buffer b, HasCallStack) =>
+  -- | Name for error reporting
+  String ->
+  -- | Number of bytes that the supplied packing action will write.
+  Int ->
+  -- | Packing action
+  (forall s. Pack s ()) ->
+  b
+packWithBuffer name byteCount packer =
+  case packWithByteArray (bufferHasToBePinned @b) name byteCount packer of
+    ByteArray ba -> mkBuffer ba
+{-# INLINE packWithBuffer #-}
 
 -- | Serialize a type into an unpinned `ShortByteString`
 packShortByteString :: forall a. (MemPack a, HasCallStack) => a -> ShortByteString
@@ -1377,7 +1437,8 @@ unpack = first fromMultipleErrors . runFailAgg . unpackFail
 --
 -- @since 0.2.2
 unpackWith ::
-  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Either SomeError a
+  forall a b.
+  (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Either SomeError a
 unpackWith name unpacker = first fromMultipleErrors . runFailAgg . unpackWithFail name unpacker
 {-# INLINEABLE unpackWith #-}
 
