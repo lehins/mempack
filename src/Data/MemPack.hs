@@ -934,17 +934,16 @@ instance
 
 instance MemPack a => MemPack [a] where
   typeName = "[" ++ typeName @a ++ "]"
-  packedByteCount es =
-    let go [] (# listLen#, elemsLen# #) = packedByteCount (Length (I# listLen#)) + (I# elemsLen#)
+  sizedPackM es = do
+    let go [] res = res
         go (x : xs) (# listLen#, elemsLen# #) =
           let !(I# bc#) = packedByteCount x
            in go xs (# 1# +# listLen#, bc# +# elemsLen# #)
-     in go es (# 0#, 0# #)
-  {-# INLINE packedByteCount #-}
-  packM as = do
-    packM (Length (length as))
-    mapM_ packM as
-  {-# INLINE packM #-}
+    case go es (# 0#, 0# #) of
+      (# listLen#, elemsLen# #) ->
+        let listLen = I# listLen#
+         in (# packedByteCount (Length listLen) + (I# elemsLen#), packM (Length listLen) >> mapM_ packM es #)
+  {-# INLINE sizedPackM #-}
   unpackM = do
     Length n <- unpackM
     replicateTailM n unpackM
@@ -957,7 +956,7 @@ instance MemPack a => MemPack (Array a) where
       + F.foldl' (\acc e -> acc + packedByteCount e) 0 arr
   {-# INLINE packedByteCount #-}
   packM as = do
-    packM (Length (length as))
+    packM (Length (sizeofArray as))
     mapM_ packM as
   {-# INLINE packM #-}
   unpackM = do
