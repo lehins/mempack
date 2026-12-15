@@ -34,19 +34,26 @@ import System.Random (
   uniformByteArray,
   )
 import System.Random.Stateful (
+  StatefulGen (..),
   runStateGen_,
   uniformByteStringM,
   uniformShortByteStringM,
  )
 #else
 import Data.MemPack.Buffer (byteArrayFromShortByteString)
-import Control.Monad.ST (runST)
 import System.Random.Stateful (
   StatefulGen (..),
   runStateGen_,
   uniformByteStringM,
  )
+#endif
+#if MIN_VERSION_primitive(0,8,0)
+#if !MIN_VERSION_random(1,3,0)
+import Control.Monad.ST (runST)
 import Data.Primitive.ByteArray (copyByteArray, newPinnedByteArray, unsafeFreezeByteArray)
+#endif
+#else
+import qualified Data.Primitive.ByteArray as Prim
 #endif
 
 data QC = QC
@@ -69,6 +76,13 @@ instance StatefulGen QC Gen where
 #if !MIN_VERSION_QuickCheck(2,17,0)
 instance Arbitrary ByteArray where
   arbitrary = genByteArray . getNonNegative =<< arbitrary
+#endif
+
+#if !MIN_VERSION_primitive(0,8,0)
+instance Arbitrary Prim.ByteArray where
+  arbitrary = do
+    ByteArray ba <- genByteArray . getNonNegative =<< arbitrary
+    pure $ Prim.ByteArray ba
 #endif
 
 instance Arbitrary ByteString where
@@ -106,6 +120,7 @@ genByteArray n = do
   isPinned <- arbitrary
   MkGen $ \r _ -> fst $ uniformByteArray isPinned n r
 #else
+#if MIN_VERSION_primitive(0,8,0)
 genByteArray n = do
   alternate <- elements [id, toPinned]
   alternate . byteArrayFromShortByteString <$> genShortByteString n
@@ -115,6 +130,9 @@ genByteArray n = do
       mba <- newPinnedByteArray n
       copyByteArray mba 0 ba 0 n
       unsafeFreezeByteArray mba
+#else
+genByteArray n = byteArrayFromShortByteString <$> genShortByteString n
+#endif
 #endif
 
 -- | This is an efficient `ByteString` generator, that also exercises sliced representation
