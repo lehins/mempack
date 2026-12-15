@@ -56,6 +56,7 @@ module Data.MemPack (
   unpackByteArrayLen,
   packByteStringM,
   unpackByteStringM,
+  packLazyByteStringM,
   packLiftST,
   unpackLiftST,
 
@@ -1027,39 +1028,28 @@ instance MemPack ByteString where
 {- FOURMOLU_DISABLE -}
 instance MemPack BSL.ByteString where
 #if WORD_SIZE_IN_BITS == 32
-  packedByteCount bsl =
+  sizedPackM bsl =
     let len64 = BSL.length bsl
-        len = fromIntegral len64
      in if len64 <= fromIntegral (maxBound :: Int)
-        then packedByteCount (Length len) + len
+        then
+          let !len = fromIntegral @Int64 @Int len64
+           in (# packedByteCount (Length len) + len, packM (Length len) >> packLazyByteStringM bsl #)
         else error $ mconcat [ "Cannot pack more that '2 ^ 31 - 1' bytes on a 32bit architecture, "
                              , "but tried to pack a lazy ByteString with "
                              , show len64
                              , " bytes"
                              ]
 #elif WORD_SIZE_IN_BITS == 64
-  packedByteCount bsl =
-    let len = fromIntegral (BSL.length bsl)
-     in packedByteCount (Length len) + len
+  sizedPackM bsl =
+    let !len = fromIntegral @Int64 @Int (BSL.length bsl)
+        !(# lenByteCount, lenPacker #) = sizedPackM (Length len)
+     in (# lenByteCount + len, lenPacker >> packLazyByteStringM bsl #)
 #else
 #error "Only 32bit and 64bit systems are supported"
 #endif
-  {-# INLINE packedByteCount #-}
-  packM bsl = do
-    let !len = fromIntegral (BSL.length bsl)
-        go BSL.Empty = pure ()
-        go (BSL.Chunk bs rest) = packByteStringM bs >> go rest
-    packM (Length len)
-    go bsl
-  {-# INLINE packM #-}
-  unpackM = do
-    Length len <- unpackM
-    let c = BSL.defaultChunkSize
-        go n
-          | n == 0 = pure BSL.Empty
-          | n <= c = BSL.Chunk <$> unpackByteStringM n <*> pure BSL.Empty
-          | otherwise = BSL.Chunk <$> unpackByteStringM c <*> go (n - c)
-    go len
+  {-# INLINE sizedPackM #-}
+
+  unpackM = unpackLazyByteStringM BSL.defaultChunkSize . unLength =<< unpackM
   {-# INLINE unpackM #-}
 
 instance MemPack Text where
@@ -1277,16 +1267,44 @@ packByteStringM bs = do
     st_ (copyAddrToByteArray# addr# mba# curPos# len#)
 {-# INLINE packByteStringM #-}
 
+-- | Same helper as `packByteStringM`, but for lazy `BSL.ByteString`s
+--
+-- @since 0.2.2
+packLazyByteStringM :: BSL.ByteString -> Pack s ()
+packLazyByteStringM = go
+  where
+    go BSL.Empty = pure ()
+    go (BSL.Chunk bs rest) = packByteStringM bs >> go rest
+{-# INLINE packLazyByteStringM #-}
+
 -- | Unpack a `ByteString` of a specified size.
 --
 -- @since 0.1.1
 unpackByteStringM ::
   Buffer b =>
-  -- | number of bytes to unpack
+  -- | Number of bytes to unpack
   Int ->
   Unpack s b ByteString
 unpackByteStringM len = pinnedByteArrayToByteString <$> unpackByteArrayLen True len
 {-# INLINE unpackByteStringM #-}
+
+-- | Unpack a lazy `BSL.ByteString` of a specified size and with specified chunk size
+--
+-- @since 0.2.2
+unpackLazyByteStringM ::
+  Buffer b =>
+  -- | Size of individual chunk
+  Int ->
+  -- | Number of bytes to unpack
+  Int ->
+  Unpack s b BSL.ByteString
+unpackLazyByteStringM chunkSize = go
+  where
+    go n
+      | n == 0 = pure BSL.Empty
+      | n <= chunkSize = BSL.Chunk <$> unpackByteStringM n <*> pure BSL.Empty
+      | otherwise = BSL.Chunk <$> unpackByteStringM chunkSize <*> go (n - chunkSize)
+{-# INLINE unpackLazyByteStringM #-}
 
 -- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides the
 -- unpacked type it also returns an index into a buffer where unpacked has stopped.
