@@ -2,6 +2,8 @@
 
 ## 0.2.2.0
 
+* Add `unpackWith`, `unpackWithFail`, `unpackMonadFail`, `unpackWithMonadFail`, `unpackWithError` and `unpackWithLeftOver`
+* Add `unpackLeftOverT` and `unpackWithLeftOverT`
 * Add `sizedPackM`
 
 ## 0.2.1.0

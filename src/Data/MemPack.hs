@@ -45,10 +45,17 @@ module Data.MemPack (
 
   -- * Unpacking
   unpack,
+  unpackWith,
   unpackFail,
+  unpackWithFail,
   unpackMonadFail,
+  unpackWithMonadFail,
   unpackError,
+  unpackWithError,
   unpackLeftOver,
+  unpackWithLeftOver,
+  unpackLeftOverT,
+  unpackWithLeftOverT,
 
   -- ** Helpers
   failUnpack,
@@ -57,6 +64,7 @@ module Data.MemPack (
   packByteStringM,
   unpackByteStringM,
   packLazyByteStringM,
+  unpackLazyByteStringM,
   packLiftST,
   unpackLiftST,
 
@@ -1306,22 +1314,46 @@ unpackLazyByteStringM chunkSize = go
       | otherwise = BSL.Chunk <$> unpackByteStringM chunkSize <*> go (n - chunkSize)
 {-# INLINE unpackLazyByteStringM #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides the
--- unpacked type it also returns an index into a buffer where unpacked has stopped.
+-- | Unpack a value from memory the supplied memory `Buffer` using type's `MemPack`
+-- instance. Besides the unpacked value it also returns an index into a buffer where unpacking has
+-- stopped.
+--
+-- @since 0.1.0
 unpackLeftOver :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Fail SomeError (a, Int)
-unpackLeftOver b = FailT $ pure $ runST $ runFailAggT $ unpackLeftOverST b
+unpackLeftOver b = FailT $ pure $ runST $ runFailAggT $ unpackLeftOverT b
 {-# INLINE unpackLeftOver #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides the
--- unpacked type it also returns an index into a buffer where unpacked has stopped.
-unpackLeftOverST ::
+-- | Same as `unpackLeftOver`. Unpack a memory `Buffer` into a type using the supplied `Unpack`
+-- action. Besides the unpacked value it also returns an index into a buffer where unpacking has
+-- stopped.
+--
+-- @since 0.2.2
+unpackWithLeftOver ::
+  forall a b.
+  (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Fail SomeError (a, Int)
+unpackWithLeftOver name unpacker b = FailT $ pure $ runST $ runFailAggT $ unpackWithLeftOverT name unpacker b
+{-# INLINE unpackWithLeftOver #-}
+
+-- | Same as `unpackLeftOver`, but in a `FailT` transformer with `ST` base monad.
+--
+-- @since 0.2.2
+unpackLeftOverT ::
   forall a b s. (MemPack a, Buffer b, HasCallStack) => b -> FailT SomeError (ST s) (a, Int)
-unpackLeftOverST b = do
+unpackLeftOverT = unpackWithLeftOverT (typeName @a) unpackM
+{-# INLINEABLE unpackLeftOverT #-}
+
+-- | Same as `unpackLeftOverT`, but unpack a value using the supplied `Unpack` action.
+--
+-- @since 0.2.2
+unpackWithLeftOverT ::
+  forall a b s.
+  (Buffer b, HasCallStack) => String -> Unpack s b a -> b -> FailT SomeError (ST s) (a, Int)
+unpackWithLeftOverT name unpacker b = do
   let len = bufferByteCount b
-  res@(_, consumedBytes) <- runStateT (runUnpack unpackM b) 0
-  when (consumedBytes > len) $ errorLeftOver (typeName @a) consumedBytes len
+  res@(_, consumedBytes) <- runStateT (runUnpack unpacker b) 0
+  when (consumedBytes > len) $ errorLeftOver name consumedBytes len
   pure res
-{-# INLINEABLE unpackLeftOverST #-}
+{-# INLINEABLE unpackWithLeftOverT #-}
 
 -- | This is a critical error, therefore we are not gracefully failing this unpacking
 errorLeftOver :: HasCallStack => String -> Int -> Int -> a
@@ -1332,22 +1364,41 @@ errorLeftOver name consumedBytes len =
       ++ show len
 {-# NOINLINE errorLeftOver #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides potential
--- unpacking failures due to a malformed buffer it will also fail the supplied `Buffer`
--- was not fully consumed. Use `unpackLeftOver`, whenever a partially consumed buffer is
--- possible.
+-- | Unpack a value from a memory `Buffer` using its type's `MemPack` instance. Besides potential
+-- unpacking failures due to a malformed buffer it will also fail if the supplied `Buffer` was not
+-- fully consumed. Use `unpackLeftOver`, whenever a partially consumed buffer should be allowed.
+--
+-- @since 0.1.0
 unpack :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Either SomeError a
 unpack = first fromMultipleErrors . runFailAgg . unpackFail
 {-# INLINEABLE unpack #-}
 
+-- | Same as `unpack`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWith ::
+  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Either SomeError a
+unpackWith name unpacker = first fromMultipleErrors . runFailAgg . unpackWithFail name unpacker
+{-# INLINEABLE unpackWith #-}
+
 -- | Same as `unpack` except fails in a `Fail` monad, instead of `Either`.
+--
+-- @since 0.1.0
 unpackFail :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Fail SomeError a
-unpackFail b = do
-  let len = bufferByteCount b
-  (a, consumedBytes) <- unpackLeftOver b
-  when (consumedBytes /= len) $ unpackFailNotFullyConsumed (typeName @a) consumedBytes len
-  pure a
+unpackFail = unpackWithFail (typeName @a) unpackM
 {-# INLINEABLE unpackFail #-}
+
+-- | Same as `unpackFail`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithFail ::
+  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Fail SomeError a
+unpackWithFail name unpacker b = do
+  let len = bufferByteCount b
+  (a, consumedBytes) <- unpackWithLeftOver name unpacker b
+  when (consumedBytes /= len) $ unpackFailNotFullyConsumed name consumedBytes len
+  pure a
+{-# INLINEABLE unpackWithFail #-}
 
 unpackFailNotFullyConsumed :: Applicative m => String -> Int -> Int -> FailT SomeError m a
 unpackFailNotFullyConsumed name consumedBytes len =
@@ -1365,10 +1416,28 @@ unpackMonadFail :: forall a b m. (MemPack a, Buffer b, F.MonadFail m) => b -> m 
 unpackMonadFail = either (F.fail . show) pure . unpack
 {-# INLINEABLE unpackMonadFail #-}
 
+-- | Same as `unpackMonadFail`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithMonadFail ::
+  forall a b m. (Buffer b, F.MonadFail m) => String -> (forall s. Unpack s b a) -> b -> m a
+unpackWithMonadFail name unpacker = either (F.fail . show) pure . unpackWith name unpacker
+{-# INLINEABLE unpackWithMonadFail #-}
+
 -- | Same as `unpack` except throws a runtime exception upon a failure
+--
+-- @since 0.1.0
 unpackError :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> a
 unpackError = errorFail . unpackFail
 {-# INLINEABLE unpackError #-}
+
+-- | Same as `unpackError`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithError ::
+  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> a
+unpackWithError name unpacker = errorFail . unpackWithFail name unpacker
+{-# INLINEABLE unpackWithError #-}
 
 -- | Variable length encoding for bounded types. This type of encoding will use less
 -- memory for small values, but for larger values it will consume more memory and will be

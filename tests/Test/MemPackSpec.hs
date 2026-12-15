@@ -256,6 +256,11 @@ spec = do
   memPackSpec @(Array Integer)
   memPackSpec @Text
   memPackSpec @Backtrack
+  prop "RoundTrip LazyByteString" $ \isPinned (Positive chunkSize) bsl -> do
+    let len = fromIntegral (BSL.length bsl)
+        name = "LazyByteString"
+        ba = packWithByteArray isPinned name len (packLazyByteStringM bsl)
+    unpackWithError name (unpackLazyByteStringM chunkSize len) ba `shouldBe` bsl
   prop "Out of bound char" $ forAll (choose (0x110000, maxBound :: Word32)) $ \w32 ->
     unpack @Char (pack w32) `shouldSatisfy` isLeft
   prop "Zero denominator" $ \x -> do
