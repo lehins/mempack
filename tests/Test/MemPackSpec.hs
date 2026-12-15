@@ -250,6 +250,7 @@ spec = do
   memPackSpec @(Complex (E Int))
   memPackSpec @(Ratio (E Int))
   memPackSpec @ByteArray
+  memPackSpec @ShortByteString
   memPackSpec @ByteString
   memPackSpec @BSL.ByteString
   memPackSpec @(PrimArray Char)

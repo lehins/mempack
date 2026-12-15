@@ -101,7 +101,7 @@ instance Buffer BS.ByteString where
   bufferByteCount = BS.length
   {-# INLINE bufferByteCount #-}
   buffer bs _f g =
-    runST $ withAddrByteStringST bs $ \addr# -> pure (g addr#)
+    runST $ withAddrByteStringST bs $ \addr# -> pure $! g addr#
   {-# INLINE buffer #-}
   mkBuffer ba# = pinnedByteArrayToByteString (ByteArray ba#)
   {-# INLINE mkBuffer #-}

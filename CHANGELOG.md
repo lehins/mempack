@@ -2,6 +2,7 @@
 
 ## 0.2.2.0
 
+* Add `unpackGuardedLengthM`
 * Add `packWithBuffer`
 * Add `unpackSizedByteArrayM`, `packByteArrayM`, `unpackByteArrayM`
 * Deprecate `unpackByteArray` and `unpackByteArrayLen`

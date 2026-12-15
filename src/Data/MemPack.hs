@@ -68,6 +68,7 @@ module Data.MemPack (
 
   -- ** Helpers
   failUnpack,
+  unpackGuardedLengthM,
   unpackSizedByteArrayM,
 
   -- * Specialized packers
@@ -300,6 +301,8 @@ class MemPack a where
   -- __⚠__ - Violation of the above rule will lead to segfaults.
   unpackM :: Buffer b => Unpack s b a
 
+-- | /Warning/ - This is zero size type, be careful decoding data strucutres holding `()`, unpacker for
+-- data structures will prevent their decoding, eg. `[()]`, otherwise OOMs would be possible.
 instance MemPack () where
   packedByteCount _ = 0
   {-# INLINE packedByteCount #-}
@@ -308,6 +311,8 @@ instance MemPack () where
   unpackM = pure ()
   {-# INLINE unpackM #-}
 
+-- | /Warning/ - This is zero size type, be careful decoding data strucutres holding `()`, unpacker for
+-- data structures will prevent their decoding, eg. `[()]`, otherwise OOMs would be possible.
 instance MemPack Void where
   packedByteCount _ = 0
   packM = absurd
@@ -946,7 +951,7 @@ instance MemPack a => MemPack [a] where
          in (# packedByteCount (Length listLen) + (I# elemsLen#), packM (Length listLen) >> mapM_ packM es #)
   {-# INLINE sizedPackM #-}
   unpackM = do
-    Length n <- unpackM
+    Length n <- unpackGuardedLengthM
     replicateTailM n unpackM
   {-# INLINE unpackM #-}
 
@@ -961,7 +966,7 @@ instance MemPack a => MemPack (Array a) where
     mapM_ packM as
   {-# INLINE packM #-}
   unpackM = do
-    Length n <- unpackM
+    Length n <- unpackGuardedLengthM
     marr <- unpackLiftST (newArray n (error "Uninitialized"))
     let fill !i = when (i < n) $ do
           e <- unpackM
@@ -970,6 +975,21 @@ instance MemPack a => MemPack (Array a) where
     fill 0
     unpackLiftST (unsafeFreezeArray marr)
   {-# INLINE unpackM #-}
+
+
+-- | Action that will unpack a `Length`, but will fail if the decoded value is larger than the size of
+-- the buffer available for decoding.
+--
+-- @since 0.2.2
+unpackGuardedLengthM :: Buffer b => Unpack s b Length
+unpackGuardedLengthM = do
+  len@(Length n) <- unpackM
+  curPos <- get
+  maxElementCount <- subtract curPos . bufferByteCount <$> ask
+  when (n > maxElementCount) $
+    F.fail $
+      "Impossible array size: " ++ show n ++ ". It is bigger than the input buffer can hold"
+  pure len
 
 -- | Tail recursive version of `replicateM`
 replicateTailM :: Monad m => Int -> m a -> m [a]
@@ -995,6 +1015,7 @@ instance MemPack ByteArray where
   unpackM = unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
+-- | /Warning/ - unpacking on the untrusted input can lead to truncation of last element
 instance (Typeable a, Prim a) => MemPack (PrimArray a) where
   packedByteCount pa =
     let len = I# (sizeOf# (undefined :: a)) * sizeofPrimArray pa
@@ -1159,7 +1180,14 @@ packIncrement a =
 -- | Increment the offset counter of `Unpack` monad by the supplied number of
 -- bytes. Returns the original offset or fails with `RanOutOfBytesError` whenever there is
 -- not enough bytes in the `Buffer`.
-guardAdvanceUnpack :: Buffer b => Int -> Unpack s b Int
+--
+-- @since 0.1.0
+guardAdvanceUnpack ::
+  Buffer b =>
+  -- | Non-negative number of bytes to advance the counter by. Supplying negative value would rewind the
+  -- counter and can lead to reading outside the buffer.
+  Int ->
+  Unpack s b Int
 guardAdvanceUnpack n@(I# n#) = do
   buf <- ask
   let !len = bufferByteCount buf
