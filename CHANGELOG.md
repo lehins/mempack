@@ -1,5 +1,15 @@
 # Changelog for `mempack`
 
+## 0.2.2.0
+
+* Add `unpackGuardedLengthM`
+* Add `packWithBuffer`
+* Add `unpackSizedByteArrayM`, `packByteArrayM`, `unpackByteArrayM`
+* Deprecate `unpackByteArray` and `unpackByteArrayLen`
+* Add `unpackWith`, `unpackWithFail`, `unpackMonadFail`, `unpackWithMonadFail`, `unpackWithError` and `unpackWithLeftOver`
+* Add `unpackLeftOverT` and `unpackWithLeftOverT`
+* Add `sizedPackM`
+
 ## 0.2.1.0
 
 * Support building with `wasm`

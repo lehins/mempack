@@ -8,6 +8,7 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE UnboxedTuples #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module Test.MemPackSpec (spec) where
@@ -156,8 +157,14 @@ instance MemPack Backtrack where
 
 expectRoundTrip :: forall a. (MemPack a, Eq a, Show a) => a -> Expectation
 expectRoundTrip a = do
-  unpackError (pack a) `shouldBe` a
+  let ba = pack a
+  unpackError ba `shouldBe` a
   unpackError (packByteString a) `shouldBe` a
+  case sizedPackM a of
+    (# byteCount, _ #) -> do
+      byteCount `shouldBe` packedByteCount a
+      -- Neither `pack` nor `packByteString` use `packM`
+      packWithByteArray True (typeName @a) byteCount (packM a) `shouldBe` ba
 
 expectNotFullyConsumed ::
   forall a. (MemPack a, Show a) => a -> NonEmptyList Word8 -> Expectation
@@ -243,12 +250,18 @@ spec = do
   memPackSpec @(Complex (E Int))
   memPackSpec @(Ratio (E Int))
   memPackSpec @ByteArray
+  memPackSpec @ShortByteString
   memPackSpec @ByteString
   memPackSpec @BSL.ByteString
   memPackSpec @(PrimArray Char)
   memPackSpec @(Array Integer)
   memPackSpec @Text
   memPackSpec @Backtrack
+  prop "RoundTrip LazyByteString" $ \isPinned (Positive chunkSize) bsl -> do
+    let len = fromIntegral (BSL.length bsl)
+        name = "LazyByteString"
+        ba = packWithByteArray isPinned name len (packLazyByteStringM bsl)
+    unpackWithError name (unpackLazyByteStringM chunkSize len) ba `shouldBe` bsl
   prop "Out of bound char" $ forAll (choose (0x110000, maxBound :: Word32)) $ \w32 ->
     unpack @Char (pack w32) `shouldSatisfy` isLeft
   prop "Zero denominator" $ \x -> do

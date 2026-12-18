@@ -24,20 +24,29 @@
 -- Portability : non-portable
 module Data.MemPack (
   Pack (..),
+  packLiftST,
   Unpack (..),
+  unpackLiftST,
   MemPack (..),
 
   -- * Packing
-  pack,
-  packBuffer,
-  packByteString,
-  packShortByteString,
 
-  -- ** Generalized
+  -- ** ByteArray
+  pack,
   packByteArray,
   packWithByteArray,
+
+  -- ** Any `Buffer`
+  packBuffer,
+  packWithBuffer,
+
+  -- ** MutableByteArray
   packMutableByteArray,
   packWithMutableByteArray,
+
+  -- * ByteString
+  packByteString,
+  packShortByteString,
 
   -- ** Helpers
   packIncrement,
@@ -45,19 +54,34 @@ module Data.MemPack (
 
   -- * Unpacking
   unpack,
+  unpackWith,
   unpackFail,
+  unpackWithFail,
   unpackMonadFail,
+  unpackWithMonadFail,
   unpackError,
+  unpackWithError,
   unpackLeftOver,
+  unpackWithLeftOver,
+  unpackLeftOverT,
+  unpackWithLeftOverT,
 
   -- ** Helpers
   failUnpack,
-  unpackByteArray,
-  unpackByteArrayLen,
+  unpackGuardedLengthM,
+  unpackSizedByteArrayM,
+
+  -- * Specialized packers
+  packByteArrayM,
+  unpackByteArrayM,
   packByteStringM,
   unpackByteStringM,
-  packLiftST,
-  unpackLiftST,
+  packLazyByteStringM,
+  unpackLazyByteStringM,
+
+  -- *** Deprecated
+  unpackByteArray,
+  unpackByteArrayLen,
 
   -- * Helper packers
   VarLen (..),
@@ -68,7 +92,7 @@ module Data.MemPack (
   unknownTagM,
   packedTagByteCount,
 
-  -- * Internal utilities
+  -- * Utilities
   replicateTailM,
   lift_#,
   st_,
@@ -233,11 +257,21 @@ failUnpack e = Unpack $ \_ -> lift $ failT (toSomeError e)
 
 -- | Efficient serialization interface that operates directly on memory buffers.
 class MemPack a where
+  {-# MINIMAL (sizedPackM | (packedByteCount, packM)), unpackM #-}
+
   -- | Name of the type that is being deserialized for error reporting. Default
   -- implementation relies on `Typeable`.
   typeName :: String
   default typeName :: Typeable a => String
   typeName = show (typeRep (Proxy @a))
+
+  -- | This is a combination of `packedByteCount` and `packM`. It usually does not need to be
+  -- specified, however, for packing some types there needs to be an expensive step that is shared
+  -- by both of those functions. In order to avoid duplicating such copmputation, with the help of
+  -- this function the result of such computation can be shared.
+  sizedPackM :: a -> (# Int, Pack s () #)
+  sizedPackM a = (# packedByteCount a, packM a #)
+  {-# INLINE sizedPackM #-}
 
   -- | Report the exact size in number of bytes that packed version of this type will
   -- occupy. It is very important to get this right, otherwise `packM` will result in a
@@ -245,10 +279,18 @@ class MemPack a where
   --
   -- prop> packedByteCount a == bufferByteCount (pack a)
   packedByteCount :: a -> Int
+  packedByteCount a =
+    case sizedPackM a of
+      (# byteCount, _ #) -> byteCount
+  {-# INLINE packedByteCount #-}
 
   -- | Write binary representation of a type into the `MutableByteArray` which can be
   -- accessed with `ask`, whenever direct operations on it are necessary.
   packM :: a -> Pack s ()
+  packM a =
+    case sizedPackM a of
+      (# _, packer #) -> packer
+  {-# INLINE packM #-}
 
   -- | Read binary representation of the type directly from the buffer, which can be
   -- accessed with `ask` when necessary.
@@ -259,6 +301,8 @@ class MemPack a where
   -- __⚠__ - Violation of the above rule will lead to segfaults.
   unpackM :: Buffer b => Unpack s b a
 
+-- | /Warning/ - This is zero size type, be careful decoding data strucutres holding `()`, unpacker for
+-- data structures will prevent their decoding, eg. `[()]`, otherwise OOMs would be possible.
 instance MemPack () where
   packedByteCount _ = 0
   {-# INLINE packedByteCount #-}
@@ -267,6 +311,8 @@ instance MemPack () where
   unpackM = pure ()
   {-# INLINE unpackM #-}
 
+-- | /Warning/ - This is zero size type, be careful decoding data strucutres holding `()`, unpacker for
+-- data structures will prevent their decoding, eg. `[()]`, otherwise OOMs would be possible.
 instance MemPack Void where
   packedByteCount _ = 0
   packM = absurd
@@ -286,14 +332,13 @@ instance MemPack Bool where
 
 instance MemPack a => MemPack (Maybe a) where
   typeName = "Maybe " ++ typeName @a
-  packedByteCount = \case
-    Nothing -> packedTagByteCount
-    Just a -> packedTagByteCount + packedByteCount a
-  {-# INLINE packedByteCount #-}
-  packM = \case
-    Nothing -> packTagM 0
-    Just a -> packTagM 1 >> packM a
-  {-# INLINE packM #-}
+  sizedPackM = \case
+    Nothing -> (# packedTagByteCount, packTagM 0 #)
+    Just a ->
+      case sizedPackM a of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 1 >> packer #)
+  {-# INLINE sizedPackM #-}
   unpackM =
     unpackTagM >>= \case
       0 -> pure Nothing
@@ -303,14 +348,16 @@ instance MemPack a => MemPack (Maybe a) where
 
 instance (MemPack a, MemPack b) => MemPack (Either a b) where
   typeName = "Either " ++ typeName @a ++ " " ++ typeName @b
-  packedByteCount = \case
-    Left a -> packedTagByteCount + packedByteCount a
-    Right b -> packedTagByteCount + packedByteCount b
-  {-# INLINE packedByteCount #-}
-  packM = \case
-    Left a -> packTagM 0 >> packM a
-    Right b -> packTagM 1 >> packM b
-  {-# INLINE packM #-}
+  sizedPackM = \case
+    Left a ->
+      case sizedPackM a of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 0 >> packer #)
+    Right b ->
+      case sizedPackM b of
+        (# byteCount, packer #) ->
+          (# packedTagByteCount + byteCount, packTagM 1 >> packer #)
+  {-# INLINE sizedPackM #-}
   unpackM =
     unpackTagM >>= \case
       0 -> Left <$> unpackM
@@ -893,19 +940,18 @@ instance
 
 instance MemPack a => MemPack [a] where
   typeName = "[" ++ typeName @a ++ "]"
-  packedByteCount es =
-    let go [] (# listLen#, elemsLen# #) = packedByteCount (Length (I# listLen#)) + (I# elemsLen#)
+  sizedPackM es = do
+    let go [] res = res
         go (x : xs) (# listLen#, elemsLen# #) =
           let !(I# bc#) = packedByteCount x
            in go xs (# 1# +# listLen#, bc# +# elemsLen# #)
-     in go es (# 0#, 0# #)
-  {-# INLINE packedByteCount #-}
-  packM as = do
-    packM (Length (length as))
-    mapM_ packM as
-  {-# INLINE packM #-}
+    case go es (# 0#, 0# #) of
+      (# listLen#, elemsLen# #) ->
+        let listLen = I# listLen#
+         in (# packedByteCount (Length listLen) + (I# elemsLen#), packM (Length listLen) >> mapM_ packM es #)
+  {-# INLINE sizedPackM #-}
   unpackM = do
-    Length n <- unpackM
+    Length n <- unpackGuardedLengthM
     replicateTailM n unpackM
   {-# INLINE unpackM #-}
 
@@ -916,11 +962,11 @@ instance MemPack a => MemPack (Array a) where
       + F.foldl' (\acc e -> acc + packedByteCount e) 0 arr
   {-# INLINE packedByteCount #-}
   packM as = do
-    packM (Length (length as))
+    packM (Length (sizeofArray as))
     mapM_ packM as
   {-# INLINE packM #-}
   unpackM = do
-    Length n <- unpackM
+    Length n <- unpackGuardedLengthM
     marr <- unpackLiftST (newArray n (error "Uninitialized"))
     let fill !i = when (i < n) $ do
           e <- unpackM
@@ -929,6 +975,21 @@ instance MemPack a => MemPack (Array a) where
     fill 0
     unpackLiftST (unsafeFreezeArray marr)
   {-# INLINE unpackM #-}
+
+
+-- | Action that will unpack a `Length`, but will fail if the decoded value is larger than the size of
+-- the buffer available for decoding.
+--
+-- @since 0.2.2
+unpackGuardedLengthM :: Buffer b => Unpack s b Length
+unpackGuardedLengthM = do
+  len@(Length n) <- unpackM
+  curPos <- get
+  maxElementCount <- subtract curPos . bufferByteCount <$> ask
+  when (n > maxElementCount) $
+    F.fail $
+      "Impossible array size: " ++ show n ++ ". It is bigger than the input buffer can hold"
+  pure len
 
 -- | Tail recursive version of `replicateM`
 replicateTailM :: Monad m => Int -> m a -> m [a]
@@ -951,9 +1012,10 @@ instance MemPack ByteArray where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = unpackByteArray False
+  unpackM = unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
+-- | /Warning/ - unpacking on the untrusted input can lead to truncation of last element
 instance (Typeable a, Prim a) => MemPack (PrimArray a) where
   packedByteCount pa =
     let len = I# (sizeOf# (undefined :: a)) * sizeofPrimArray pa
@@ -966,7 +1028,7 @@ instance (Typeable a, Prim a) => MemPack (PrimArray a) where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = (\(ByteArray ba#) -> PrimArray ba#) <$> unpackByteArray False
+  unpackM = (\(ByteArray ba#) -> PrimArray ba#) <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
 #if !MIN_VERSION_primitive(0,8,0)
@@ -982,7 +1044,7 @@ instance MemPack Prim.ByteArray where
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# 0# mba# curPos# len#)
   {-# INLINE packM #-}
-  unpackM = (\(ByteArray ba#) -> Prim.ByteArray ba#) <$> unpackByteArray False
+  unpackM = (\(ByteArray ba#) -> Prim.ByteArray ba#) <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 #endif
 
@@ -993,7 +1055,7 @@ instance MemPack ShortByteString where
   {-# INLINE packedByteCount #-}
   packM = packM . byteArrayFromShortByteString
   {-# INLINE packM #-}
-  unpackM = byteArrayToShortByteString <$> unpackByteArray False
+  unpackM = byteArrayToShortByteString <$> unpackSizedByteArrayM False
   {-# INLINE unpackM #-}
 
 instance MemPack ByteString where
@@ -1003,64 +1065,50 @@ instance MemPack ByteString where
   {-# INLINE packedByteCount #-}
   packM bs = packM (Length (bufferByteCount bs)) >> packByteStringM bs
   {-# INLINE packM #-}
-  unpackM = pinnedByteArrayToByteString <$> unpackByteArray True
+  unpackM = pinnedByteArrayToByteString <$> unpackSizedByteArrayM True
   {-# INLINE unpackM #-}
 
 {- FOURMOLU_DISABLE -}
 instance MemPack BSL.ByteString where
 #if WORD_SIZE_IN_BITS == 32
-  packedByteCount bsl =
+  sizedPackM bsl =
     let len64 = BSL.length bsl
-        len = fromIntegral len64
      in if len64 <= fromIntegral (maxBound :: Int)
-        then packedByteCount (Length len) + len
+        then
+          let !len = fromIntegral @Int64 @Int len64
+           in (# packedByteCount (Length len) + len, packM (Length len) >> packLazyByteStringM bsl #)
         else error $ mconcat [ "Cannot pack more that '2 ^ 31 - 1' bytes on a 32bit architecture, "
                              , "but tried to pack a lazy ByteString with "
                              , show len64
                              , " bytes"
                              ]
 #elif WORD_SIZE_IN_BITS == 64
-  packedByteCount bsl =
-    let len = fromIntegral (BSL.length bsl)
-     in packedByteCount (Length len) + len
+  sizedPackM bsl =
+    let !len = fromIntegral @Int64 @Int (BSL.length bsl)
+        !(# lenByteCount, lenPacker #) = sizedPackM (Length len)
+     in (# lenByteCount + len, lenPacker >> packLazyByteStringM bsl #)
 #else
 #error "Only 32bit and 64bit systems are supported"
 #endif
-  {-# INLINE packedByteCount #-}
-  packM bsl = do
-    let !len = fromIntegral (BSL.length bsl)
-        go BSL.Empty = pure ()
-        go (BSL.Chunk bs rest) = packByteStringM bs >> go rest
-    packM (Length len)
-    go bsl
-  {-# INLINE packM #-}
-  unpackM = do
-    Length len <- unpackM
-    let c = BSL.defaultChunkSize
-        go n
-          | n == 0 = pure BSL.Empty
-          | n <= c = BSL.Chunk <$> unpackByteStringM n <*> pure BSL.Empty
-          | otherwise = BSL.Chunk <$> unpackByteStringM c <*> go (n - c)
-    go len
+  {-# INLINE sizedPackM #-}
+
+  unpackM = unpackLazyByteStringM BSL.defaultChunkSize . unLength =<< unpackM
   {-# INLINE unpackM #-}
 
 instance MemPack Text where
 #if MIN_VERSION_text(2,0,0)
   packedByteCount (Text _ _ byteCount) = packedByteCount (Length byteCount) + byteCount
+  {-# INLINE packedByteCount #-}
   packM (Text (T.ByteArray ba#) (I# offset#) len@(I# len#)) = do
     packM (Length len)
     I# curPos# <- state $ \i -> (i, i + len)
     MutableByteArray mba# <- ask
     lift_# (copyByteArray# ba# offset# mba# curPos# len#)
-#else
-  -- FIXME: This is very inefficient and hopefully will be fixed at some point.  It requires some
-  -- clever change to the MemPack interface in order to allow memoization between `packedByteCount`
-  -- and `packM`
-  packedByteCount = packedByteCount . T.encodeUtf8
-  packM = packM . T.encodeUtf8
-#endif
-  {-# INLINE packedByteCount #-}
   {-# INLINE packM #-}
+#else
+  sizedPackM txt = sizedPackM (T.encodeUtf8 txt)
+  {-# INLINE sizedPackM #-}
+#endif
   unpackM = do
     bs <- unpackM
     case T.decodeUtf8' bs of
@@ -1069,18 +1117,36 @@ instance MemPack Text where
   {-# INLINE unpackM #-}
 {- FOURMOLU_ENABLE -}
 
+-- | Unpack a `ByteArray`, where the size is also unpacked from the buffer. This is the
+-- implementation used for defining `unpackM` for `ByteArray`, `ByteString` and `ShortByteString`
+--
+-- @since 0.2.2
+unpackSizedByteArrayM :: Buffer b => Bool -> Unpack s b ByteArray
+unpackSizedByteArrayM isPinned = unpackByteArrayM isPinned . unLength =<< unpackM
+{-# INLINE unpackSizedByteArrayM #-}
+
 -- | This is the implementation of `unpackM` for `ByteArray`, `ByteString` and `ShortByteString`
 unpackByteArray :: Buffer b => Bool -> Unpack s b ByteArray
-unpackByteArray isPinned = unpackByteArrayLen isPinned . unLength =<< unpackM
+unpackByteArray = unpackSizedByteArrayM
 {-# INLINE unpackByteArray #-}
+{-# DEPRECATED unpackByteArray "In favor of more consistently named `unpackSizedByteArrayM`" #-}
 
--- | Unpack a `ByteArray` with supplied number of bytes.
+-- | Pack a `ByteArray`
 --
--- Similar to `unpackByteArray`, except it does not unpack a length.
+-- @since 0.2.2
+packByteArrayM :: ByteArray -> Pack s ()
+packByteArrayM ba@(ByteArray ba#) = do
+  let !len@(I# len#) = bufferByteCount ba
+  I# curPos# <- state $ \i -> (i, i + len)
+  MutableByteArray mba# <- ask
+  lift_# (copyByteArray# ba# 0# mba# curPos# len#)
+{-# INLINE packByteArrayM #-}
+
+-- | Unpack a `ByteArray` with supplied pinnedness and number of bytes.
 --
--- @since 0.1.1
-unpackByteArrayLen :: Buffer b => Bool -> Int -> Unpack s b ByteArray
-unpackByteArrayLen isPinned len@(I# len#) = do
+-- @since 0.2.2
+unpackByteArrayM :: Buffer b => Bool -> Int -> Unpack s b ByteArray
+unpackByteArrayM isPinned len@(I# len#) = do
   I# curPos# <- guardAdvanceUnpack len
   buf <- ask
   pure $! runST $ do
@@ -1090,7 +1156,17 @@ unpackByteArrayLen isPinned len@(I# len#) = do
       (\ba# off# -> st_ (copyByteArray# ba# (curPos# +# off#) mba# 0# len#))
       (\addr# -> st_ (copyAddrToByteArray# (addr# `plusAddr#` curPos#) mba# 0# len#))
     freezeMutableByteArray mba
+{-# INLINE unpackByteArrayM #-}
+
+-- | Unpack a `ByteArray` with supplied number of bytes.
+--
+-- Similar to `unpackByteArray`, except it does not unpack a length.
+--
+-- @since 0.1.1
+unpackByteArrayLen :: Buffer b => Bool -> Int -> Unpack s b ByteArray
+unpackByteArrayLen = unpackByteArrayM
 {-# INLINE unpackByteArrayLen #-}
+{-# DEPRECATED unpackByteArrayLen "In favor of more consistently named `unpackByteArrayM`" #-}
 
 -- | Increment the offset counter of `Pack` monad by then number of `packedByteCount` and
 -- return the starting offset.
@@ -1104,7 +1180,14 @@ packIncrement a =
 -- | Increment the offset counter of `Unpack` monad by the supplied number of
 -- bytes. Returns the original offset or fails with `RanOutOfBytesError` whenever there is
 -- not enough bytes in the `Buffer`.
-guardAdvanceUnpack :: Buffer b => Int -> Unpack s b Int
+--
+-- @since 0.1.0
+guardAdvanceUnpack ::
+  Buffer b =>
+  -- | Non-negative number of bytes to advance the counter by. Supplying negative value would rewind the
+  -- counter and can lead to reading outside the buffer.
+  Int ->
+  Unpack s b Int
 guardAdvanceUnpack n@(I# n#) = do
   buf <- ask
   let !len = bufferByteCount buf
@@ -1164,6 +1247,24 @@ packBuffer a =
     ByteArray ba -> mkBuffer ba
 {-# INLINE packBuffer #-}
 
+-- | Same as `packBuffer`, but with ability to supply any custom `Pack`er, instead of using `MemPack` instance.
+--
+-- @since 0.2.2
+packWithBuffer ::
+  forall b.
+  (Buffer b, HasCallStack) =>
+  -- | Name for error reporting
+  String ->
+  -- | Number of bytes that the supplied packing action will write.
+  Int ->
+  -- | Packing action
+  (forall s. Pack s ()) ->
+  b
+packWithBuffer name byteCount packer =
+  case packWithByteArray (bufferHasToBePinned @b) name byteCount packer of
+    ByteArray ba -> mkBuffer ba
+{-# INLINE packWithBuffer #-}
+
 -- | Serialize a type into an unpinned `ShortByteString`
 packShortByteString :: forall a. (MemPack a, HasCallStack) => a -> ShortByteString
 packShortByteString = byteArrayToShortByteString . pack
@@ -1178,7 +1279,8 @@ packByteArray ::
   a ->
   ByteArray
 packByteArray isPinned a =
-  packWithByteArray isPinned (typeName @a) (packedByteCount a) (packM a)
+  let !(# byteCount, packer #) = sizedPackM a
+   in packWithByteArray isPinned (typeName @a) byteCount packer
 {-# INLINE packByteArray #-}
 
 -- | Allocate a `MutableByteArray` and run the supplied `Pack` action on it. Freezes the
@@ -1207,7 +1309,8 @@ packMutableByteArray ::
   a ->
   ST s (MutableByteArray s)
 packMutableByteArray isPinned a =
-  packWithMutableByteArray isPinned (typeName @a) (packedByteCount a) (packM a)
+  let !(# byteCount, packer #) = sizedPackM a
+   in packWithMutableByteArray isPinned (typeName @a) byteCount packer
 {-# INLINE packMutableByteArray #-}
 
 -- | Allocate a `MutableByteArray` and run the supplied `Pack` action on it.
@@ -1257,33 +1360,85 @@ packByteStringM bs = do
     st_ (copyAddrToByteArray# addr# mba# curPos# len#)
 {-# INLINE packByteStringM #-}
 
+-- | Same helper as `packByteStringM`, but for lazy `BSL.ByteString`s
+--
+-- @since 0.2.2
+packLazyByteStringM :: BSL.ByteString -> Pack s ()
+packLazyByteStringM = go
+  where
+    go BSL.Empty = pure ()
+    go (BSL.Chunk bs rest) = packByteStringM bs >> go rest
+{-# INLINE packLazyByteStringM #-}
+
 -- | Unpack a `ByteString` of a specified size.
 --
 -- @since 0.1.1
 unpackByteStringM ::
   Buffer b =>
-  -- | number of bytes to unpack
+  -- | Number of bytes to unpack
   Int ->
   Unpack s b ByteString
 unpackByteStringM len = pinnedByteArrayToByteString <$> unpackByteArrayLen True len
 {-# INLINE unpackByteStringM #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides the
--- unpacked type it also returns an index into a buffer where unpacked has stopped.
+-- | Unpack a lazy `BSL.ByteString` of a specified size and with specified chunk size
+--
+-- @since 0.2.2
+unpackLazyByteStringM ::
+  Buffer b =>
+  -- | Size of individual chunk
+  Int ->
+  -- | Number of bytes to unpack
+  Int ->
+  Unpack s b BSL.ByteString
+unpackLazyByteStringM chunkSize = go
+  where
+    go n
+      | n == 0 = pure BSL.Empty
+      | n <= chunkSize = BSL.Chunk <$> unpackByteStringM n <*> pure BSL.Empty
+      | otherwise = BSL.Chunk <$> unpackByteStringM chunkSize <*> go (n - chunkSize)
+{-# INLINE unpackLazyByteStringM #-}
+
+-- | Unpack a value from memory the supplied memory `Buffer` using type's `MemPack`
+-- instance. Besides the unpacked value it also returns an index into a buffer where unpacking has
+-- stopped.
+--
+-- @since 0.1.0
 unpackLeftOver :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Fail SomeError (a, Int)
-unpackLeftOver b = FailT $ pure $ runST $ runFailAggT $ unpackLeftOverST b
+unpackLeftOver b = FailT $ pure $ runST $ runFailAggT $ unpackLeftOverT b
 {-# INLINE unpackLeftOver #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides the
--- unpacked type it also returns an index into a buffer where unpacked has stopped.
-unpackLeftOverST ::
+-- | Same as `unpackLeftOver`. Unpack a memory `Buffer` into a type using the supplied `Unpack`
+-- action. Besides the unpacked value it also returns an index into a buffer where unpacking has
+-- stopped.
+--
+-- @since 0.2.2
+unpackWithLeftOver ::
+  forall a b.
+  (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Fail SomeError (a, Int)
+unpackWithLeftOver name unpacker b = FailT $ pure $ runST $ runFailAggT $ unpackWithLeftOverT name unpacker b
+{-# INLINE unpackWithLeftOver #-}
+
+-- | Same as `unpackLeftOver`, but in a `FailT` transformer with `ST` base monad.
+--
+-- @since 0.2.2
+unpackLeftOverT ::
   forall a b s. (MemPack a, Buffer b, HasCallStack) => b -> FailT SomeError (ST s) (a, Int)
-unpackLeftOverST b = do
+unpackLeftOverT = unpackWithLeftOverT (typeName @a) unpackM
+{-# INLINEABLE unpackLeftOverT #-}
+
+-- | Same as `unpackLeftOverT`, but unpack a value using the supplied `Unpack` action.
+--
+-- @since 0.2.2
+unpackWithLeftOverT ::
+  forall a b s.
+  (Buffer b, HasCallStack) => String -> Unpack s b a -> b -> FailT SomeError (ST s) (a, Int)
+unpackWithLeftOverT name unpacker b = do
   let len = bufferByteCount b
-  res@(_, consumedBytes) <- runStateT (runUnpack unpackM b) 0
-  when (consumedBytes > len) $ errorLeftOver (typeName @a) consumedBytes len
+  res@(_, consumedBytes) <- runStateT (runUnpack unpacker b) 0
+  when (consumedBytes > len) $ errorLeftOver name consumedBytes len
   pure res
-{-# INLINEABLE unpackLeftOverST #-}
+{-# INLINEABLE unpackWithLeftOverT #-}
 
 -- | This is a critical error, therefore we are not gracefully failing this unpacking
 errorLeftOver :: HasCallStack => String -> Int -> Int -> a
@@ -1294,22 +1449,42 @@ errorLeftOver name consumedBytes len =
       ++ show len
 {-# NOINLINE errorLeftOver #-}
 
--- | Unpack a memory `Buffer` into a type using its `MemPack` instance. Besides potential
--- unpacking failures due to a malformed buffer it will also fail the supplied `Buffer`
--- was not fully consumed. Use `unpackLeftOver`, whenever a partially consumed buffer is
--- possible.
+-- | Unpack a value from a memory `Buffer` using its type's `MemPack` instance. Besides potential
+-- unpacking failures due to a malformed buffer it will also fail if the supplied `Buffer` was not
+-- fully consumed. Use `unpackLeftOver`, whenever a partially consumed buffer should be allowed.
+--
+-- @since 0.1.0
 unpack :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Either SomeError a
 unpack = first fromMultipleErrors . runFailAgg . unpackFail
 {-# INLINEABLE unpack #-}
 
+-- | Same as `unpack`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWith ::
+  forall a b.
+  (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Either SomeError a
+unpackWith name unpacker = first fromMultipleErrors . runFailAgg . unpackWithFail name unpacker
+{-# INLINEABLE unpackWith #-}
+
 -- | Same as `unpack` except fails in a `Fail` monad, instead of `Either`.
+--
+-- @since 0.1.0
 unpackFail :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Fail SomeError a
-unpackFail b = do
-  let len = bufferByteCount b
-  (a, consumedBytes) <- unpackLeftOver b
-  when (consumedBytes /= len) $ unpackFailNotFullyConsumed (typeName @a) consumedBytes len
-  pure a
+unpackFail = unpackWithFail (typeName @a) unpackM
 {-# INLINEABLE unpackFail #-}
+
+-- | Same as `unpackFail`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithFail ::
+  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Fail SomeError a
+unpackWithFail name unpacker b = do
+  let len = bufferByteCount b
+  (a, consumedBytes) <- unpackWithLeftOver name unpacker b
+  when (consumedBytes /= len) $ unpackFailNotFullyConsumed name consumedBytes len
+  pure a
+{-# INLINEABLE unpackWithFail #-}
 
 unpackFailNotFullyConsumed :: Applicative m => String -> Int -> Int -> FailT SomeError m a
 unpackFailNotFullyConsumed name consumedBytes len =
@@ -1327,10 +1502,28 @@ unpackMonadFail :: forall a b m. (MemPack a, Buffer b, F.MonadFail m) => b -> m 
 unpackMonadFail = either (F.fail . show) pure . unpack
 {-# INLINEABLE unpackMonadFail #-}
 
+-- | Same as `unpackMonadFail`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithMonadFail ::
+  forall a b m. (Buffer b, F.MonadFail m) => String -> (forall s. Unpack s b a) -> b -> m a
+unpackWithMonadFail name unpacker = either (F.fail . show) pure . unpackWith name unpacker
+{-# INLINEABLE unpackWithMonadFail #-}
+
 -- | Same as `unpack` except throws a runtime exception upon a failure
+--
+-- @since 0.1.0
 unpackError :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> a
 unpackError = errorFail . unpackFail
 {-# INLINEABLE unpackError #-}
+
+-- | Same as `unpackError`, but using the supplied `Unpack` action instead of `unpackM`.
+--
+-- @since 0.2.2
+unpackWithError ::
+  forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> a
+unpackWithError name unpacker = errorFail . unpackWithFail name unpacker
+{-# INLINEABLE unpackWithError #-}
 
 -- | Variable length encoding for bounded types. This type of encoding will use less
 -- memory for small values, but for larger values it will consume more memory and will be

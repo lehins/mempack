@@ -72,7 +72,7 @@ jobs:
       STACK_ARGS: '--resolver ${{ matrix.resolver }} --system-ghc'
       cache-version: v0 # bump up this version to invalidate currently stored cache
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - uses: haskell-actions/setup@v2
       id: setup-haskell-cabal
@@ -85,7 +85,7 @@ jobs:
 
     - name: Cache
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ${{ steps.setup-haskell-cabal.outputs.stack-root }}
@@ -95,7 +95,7 @@ jobs:
           ${{ runner.os }}-${{ matrix.resolver }}-${{ env.cache-version }}
     - name: Windows Cache
       id: cache-windows
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       if: matrix.os == 'windows-latest'
       with:
         path: |
@@ -165,7 +165,7 @@ jobs:
     env:
       cache-version: v0 # bump up this version to invalidate currently stored cache
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: haskell-actions/setup@v2
       id: setup-haskell-cabal
       name: Setup Haskell
@@ -175,7 +175,7 @@ jobs:
 
     - name: Cache Cabal Store
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ${{ steps.setup-haskell-cabal.outputs.cabal-store }}
@@ -207,7 +207,7 @@ jobs:
         cabal -vnormal check
 
   i386:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
       image: i386/ubuntu:bionic
     steps:
@@ -217,7 +217,9 @@ jobs:
         apt-get install -y autoconf build-essential zlib1g-dev libgmp-dev curl libncurses5 libtinfo5 libncurses5-dev libtinfo-dev wget
         wget https://get-ghcup.haskell.org -O ghcup.sh -t 10 --retry-connrefused
         chmod a+x ghcup.sh
-        BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 ./ghcup.sh
+        BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_INSTALL_NO_STACK=1 BOOTSTRAP_HASKELL_GHC_VERSION=9.6.7 ./ghcup.sh
+    # Do not bump: v1 is executed natively by the runner (`plugin: checkout`), while
+    # all newer versions require Node.js, which cannot run in a 32-bit container.
     - uses: actions/checkout@v1
     - name: Test
       run: |
@@ -229,7 +231,7 @@ jobs:
     name: Wasm32 (ubuntu-latest, ghc-9.10)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: "Set up wasm32-wasi (ghc-9.10)"
         run: |
           curl https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta/-/raw/master/bootstrap.sh | FLAVOUR="9.10" sh

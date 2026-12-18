@@ -23,6 +23,9 @@ main = do
         [ env (pure [1 :: Integer .. 1000000]) $ bench "[Integer]" . whnf packedByteCount
         ]
     , bgroup "[Int]" [env (pure [1 :: Int .. 100000]) packBench]
+    , bgroup "Just [Int]" [env (pure (Just [1 :: Int .. 100000])) packBench]
+    , bgroup "Right [Int]" [env (pure (Right [1 :: Int .. 100000] :: Either () [Int])) packBench]
+    , bgroup "[[Int]]" [env (pure (replicate 1000 [1 :: Int .. 1000])) packBench]
     , env (pure $ fromList @(Array Int) [1 :: Int .. 100000]) $ \arr ->
         bgroup
           "Array Int"
