@@ -48,6 +48,7 @@ import qualified Data.Vector.Storable as VS (
 
 -- | Immutable memory buffer
 class Buffer b where
+  {-# MINIMAL bufferByteCount, (buffer|bufferST), mkBuffer, bufferHasToBePinned #-}
   -- | Number of accessible bytes in the buffer.
   bufferByteCount :: b -> Int
 
@@ -59,10 +60,35 @@ class Buffer b where
     -- offset from the beginning of the ByteArray
     (ByteArray# -> Int# -> a) ->
     -- | In case when a buffer is backed by a pointer or a pinned `ByteArray#` it can be accessed as
-    -- an `Addr#`. No offset is necessary here, since same affect can be achieved with pointer
+    -- an `Addr#`. No offset is necessary here, since same effect can be achieved with pointer
     -- arithmetic.
     (Addr# -> a) ->
     a
+  buffer b f g = runST $ bufferST b (\ba# i# -> pure $! f ba# i# ) (\addr# -> pure $! g addr#)
+  {-# INLINE buffer #-}
+
+  -- | Similar to `buffer`, but dedicated for `ST`/`IO` actions. It is important not to use `buffer`
+  -- function with `ST` actions, since they could result in use-after-free for buffers backed by
+  -- `ForeignPtr`, like `BS.ByteString` and `VS.Vector`.
+  --
+  -- * __Warning__ - It is important for the supplied actions to not produce bottom, i.e. runtime
+  -- exceptions or infinite loops are not allowed within the body, otherwise memory corruption is
+  -- possible.
+  --
+  -- @since 0.2.2
+  bufferST ::
+    -- | A type that contains the actual buffer that will be accessed
+    b ->
+    -- | In case when a buffer is backed by a `ByteArray#` it will be accessed as such with an
+    -- offset from the beginning of the ByteArray
+    (ByteArray# -> Int# -> ST s a) ->
+    -- | In case when a buffer is backed by a pointer or a pinned `ByteArray#` it can be accessed as
+    -- an `Addr#`. No offset is necessary here, since same effect can be achieved with pointer
+    -- arithmetic.
+    (Addr# -> ST s a) ->
+    ST s a
+  bufferST = buffer
+  {-# INLINE bufferST #-}
 
   mkBuffer :: ByteArray# -> b
 
@@ -100,9 +126,8 @@ instance Buffer SBS.ShortByteString where
 instance Buffer BS.ByteString where
   bufferByteCount = BS.length
   {-# INLINE bufferByteCount #-}
-  buffer bs _f g =
-    runST $ withAddrByteStringST bs $ \addr# -> pure $! g addr#
-  {-# INLINE buffer #-}
+  bufferST bs _f g = withAddrByteStringST bs g
+  {-# INLINE bufferST #-}
   mkBuffer ba# = pinnedByteArrayToByteString (ByteArray ba#)
   {-# INLINE mkBuffer #-}
   bufferHasToBePinned = True
@@ -130,9 +155,8 @@ instance Buffer (VP.Vector Word8) where
 instance Buffer (VS.Vector Word8) where
   bufferByteCount = VS.length
   {-# INLINE bufferByteCount #-}
-  buffer v _f g =
-    runST $ withForeignPtrST (fst $ VS.unsafeToForeignPtr0 v) $ \addr# -> pure (g addr#)
-  {-# INLINE buffer #-}
+  bufferST v _f g = withForeignPtrST (fst $ VS.unsafeToForeignPtr0 v) g
+  {-# INLINE bufferST #-}
   mkBuffer ba# =
     VS.unsafeFromForeignPtr0 (pinnedByteArrayToForeignPtr ba#) (I# (sizeofByteArray# ba#))
   {-# INLINE mkBuffer #-}

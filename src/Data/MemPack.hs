@@ -1151,7 +1151,7 @@ unpackByteArrayM isPinned len@(I# len#) = do
   buf <- ask
   pure $! runST $ do
     mba@(MutableByteArray mba#) <- newMutableByteArray isPinned len
-    buffer
+    bufferST
       buf
       (\ba# off# -> st_ (copyByteArray# ba# (curPos# +# off#) mba# 0# len#))
       (\addr# -> st_ (copyAddrToByteArray# (addr# `plusAddr#` curPos#) mba# 0# len#))
