@@ -17,7 +17,7 @@
 
 -- |
 -- Module      : Data.MemPack.Buffer
--- Copyright   : (c) Alexey Kuleshevich 2024-2025
+-- Copyright   : (c) Alexey Kuleshevich 2024-2026
 -- License     : BSD3
 -- Maintainer  : Alexey Kuleshevich <alexey@kuleshevi.ch>
 -- Stability   : experimental
