@@ -1,9 +1,19 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE CPP #-}
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DefaultSignatures #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE UndecidableInstances #-}
 
 -- |
 -- Module      : Data.MemPack.Buffer
@@ -27,6 +37,7 @@ module Data.MemPack.Buffer (
 where
 
 import Data.Array.Byte
+import GHC.TypeLits (ErrorMessage (..), TypeError)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Internal as BS
 import qualified Data.ByteString.Short.Internal as SBS
@@ -46,13 +57,23 @@ import qualified Data.Vector.Storable as VS (
   unsafeToForeignPtr0,
  )
 
--- | Immutable memory buffer
+-- | Immutable memory buffer.
+--
+-- __Important__ - Pointer backed buffers should provide `bufferST` for instance implementation,
+-- instead of `buffer` and set @BufferHasToBePinned b = True@
 class Buffer b where
-  {-# MINIMAL bufferByteCount, (buffer|bufferST), mkBuffer, bufferHasToBePinned #-}
+  -- | Type family that indicates whether buffer must be backed by pinned memory or not.
+  --
+  -- @since 0.2.2
+  type BufferHasToBePinned b :: Bool
+
+  type BufferHasToBePinned b = 'False
+  {-# MINIMAL bufferByteCount, (buffer | bufferST), mkBuffer #-}
+
   -- | Number of accessible bytes in the buffer.
   bufferByteCount :: b -> Int
 
-  -- | Use one of the two suppplied functions to access memory of the buffer:
+  -- | Use one of the two supplied functions to access memory of the buffer:
   buffer ::
     -- | A type that contains the actual buffer that will be accessed
     b ->
@@ -64,7 +85,7 @@ class Buffer b where
     -- arithmetic.
     (Addr# -> a) ->
     a
-  buffer b f g = runST $ bufferST b (\ba# i# -> pure $! f ba# i# ) (\addr# -> pure $! g addr#)
+  buffer b f g = runST $ bufferST b (\ba# i# -> pure $! f ba# i#) (\addr# -> pure $! g addr#)
   {-# INLINE buffer #-}
 
   -- | Similar to `buffer`, but dedicated for `ST`/`IO` actions. It is important not to use `buffer`
@@ -87,12 +108,64 @@ class Buffer b where
     -- arithmetic.
     (Addr# -> ST s a) ->
     ST s a
+  default bufferST ::
+    DefaultBufferST (BufferHasToBePinned b) =>
+    b ->
+    (ByteArray# -> Int# -> ST s a) ->
+    (Addr# -> ST s a) ->
+    ST s a
   bufferST = buffer
+    where
+      -- Workaround `-Wredundant-constraints`, the constraint only exists to reject pinned buffers
+      _ = defaultBufferSTProxy# (proxy# :: Proxy# (BufferHasToBePinned b))
   {-# INLINE bufferST #-}
 
+  -- | Construct a buffer from `ByteArray#`. Pinnedness of the supplied array must match the one set
+  -- by `BufferHasToBePinned` for @b@.
+  --
+  -- @since 0.2.0
   mkBuffer :: ByteArray# -> b
 
+  -- | /__Note__/ - in the next major version of `mempack` this will become a standalone
+  -- function, instead of being part of the type class. Make sure to switch to using associated
+  -- `BufferHasToBePinned` type family instead for future compatibility.
+  --
+  -- @since 0.2.0
   bufferHasToBePinned :: Bool
+  default bufferHasToBePinned :: IsBool (BufferHasToBePinned b) => Bool
+  bufferHasToBePinned =
+    case sBoolProxy# (proxy# :: Proxy# (BufferHasToBePinned b)) of
+      STrue -> True
+      SFalse -> False
+
+-- | Default `bufferST` is only safe for buffers that are not backed by pointers
+class DefaultBufferST (pinned :: Bool) where
+  defaultBufferSTProxy# :: Proxy# pinned -> ()
+
+instance DefaultBufferST 'False where
+  defaultBufferSTProxy# _ = ()
+
+instance
+  TypeError
+    ( 'Text "Buffers with BufferHasToBePinned set to 'True must implement bufferST,"
+        ':$$: 'Text "because the default one does not keep pointer backed memory alive."
+    ) =>
+  DefaultBufferST 'True
+  where
+  defaultBufferSTProxy# _ = ()
+
+data SBool (b :: Bool) where
+  STrue :: SBool 'True
+  SFalse :: SBool 'False
+
+class IsBool (b :: Bool) where
+  sBoolProxy# :: Proxy# b -> SBool b
+
+instance IsBool 'True where
+  sBoolProxy# _ = STrue
+
+instance IsBool 'False where
+  sBoolProxy# _ = SFalse
 
 instance Buffer ByteArray where
   bufferByteCount (ByteArray ba#) = I# (sizeofByteArray# ba#)
@@ -101,7 +174,6 @@ instance Buffer ByteArray where
   {-# INLINE buffer #-}
   mkBuffer ba# = ByteArray ba#
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = False
 
 #if !MIN_VERSION_primitive(0,8,0)
 instance Buffer Prim.ByteArray where
@@ -111,7 +183,6 @@ instance Buffer Prim.ByteArray where
   {-# INLINE buffer #-}
   mkBuffer ba# = Prim.ByteArray ba#
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = False
 #endif
 
 instance Buffer SBS.ShortByteString where
@@ -121,16 +192,15 @@ instance Buffer SBS.ShortByteString where
   {-# INLINE buffer #-}
   mkBuffer ba# = SBS.SBS ba#
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = False
 
 instance Buffer BS.ByteString where
+  type BufferHasToBePinned BS.ByteString = 'True
   bufferByteCount = BS.length
   {-# INLINE bufferByteCount #-}
   bufferST bs _f g = withAddrByteStringST bs g
   {-# INLINE bufferST #-}
   mkBuffer ba# = pinnedByteArrayToByteString (ByteArray ba#)
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = True
 
 instance Buffer (PrimArray Word8) where
   bufferByteCount (PrimArray ba#) = I# (sizeofByteArray# ba#)
@@ -139,7 +209,6 @@ instance Buffer (PrimArray Word8) where
   {-# INLINE buffer #-}
   mkBuffer ba# = PrimArray ba#
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = False
 
 instance Buffer (VP.Vector Word8) where
   bufferByteCount (VP.Vector _ len _) = len
@@ -150,9 +219,9 @@ instance Buffer (VP.Vector Word8) where
     let ba = mkBuffer ba#
      in VP.Vector 0 (bufferByteCount ba) ba
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = False
 
 instance Buffer (VS.Vector Word8) where
+  type BufferHasToBePinned (VS.Vector Word8) = 'True
   bufferByteCount = VS.length
   {-# INLINE bufferByteCount #-}
   bufferST v _f g = withForeignPtrST (fst $ VS.unsafeToForeignPtr0 v) g
@@ -160,7 +229,6 @@ instance Buffer (VS.Vector Word8) where
   mkBuffer ba# =
     VS.unsafeFromForeignPtr0 (pinnedByteArrayToForeignPtr ba#) (I# (sizeofByteArray# ba#))
   {-# INLINE mkBuffer #-}
-  bufferHasToBePinned = True
 
 -- | Allocate a new uninitialized `MutableByteArray`.
 --
