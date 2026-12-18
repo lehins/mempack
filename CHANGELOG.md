@@ -2,6 +2,8 @@
 
 ## 0.2.2.0
 
+* Add `BufferHasToBePinned`
+* Add `bufferST` that must be defined for buffers backed by a pointer.
 * Add `unpackGuardedLengthM`
 * Add `packWithBuffer`
 * Add `unpackSizedByteArrayM`, `packByteArrayM`, `unpackByteArrayM`
