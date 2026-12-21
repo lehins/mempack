@@ -37,7 +37,6 @@ module Data.MemPack.Buffer (
 where
 
 import Data.Array.Byte
-import GHC.TypeLits (ErrorMessage (..), TypeError)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Internal as BS
 import qualified Data.ByteString.Short.Internal as SBS
@@ -46,6 +45,7 @@ import Data.Word (Word8)
 import GHC.Exts
 import GHC.ForeignPtr
 import GHC.ST
+import GHC.TypeLits (ErrorMessage (..), TypeError)
 #if !MIN_VERSION_primitive(0,8,0)
 import qualified Data.Primitive.ByteArray as Prim (ByteArray(..))
 #endif
@@ -247,7 +247,30 @@ newMutableByteArray ::
 newMutableByteArray isPinned (I# len#) =
   ST $ \s# -> case (if isPinned then newPinnedByteArray# else newByteArray#) len# s# of
     (# s'#, mba# #) -> (# s'#, MutableByteArray mba# #)
-{-# INLINE newMutableByteArray #-}
+{-# NOINLINE newMutableByteArray #-}
+
+{-# RULES
+"newMutableByteArray/Pinned" forall i. newMutableByteArray True i = newPinnedMutableByteArray i
+"newMutableByteArray/Unpinned" forall i. newMutableByteArray False i = newUnpinnedMutableByteArray i
+  #-}
+
+newPinnedMutableByteArray ::
+  -- | Size of the mutable array in number of bytes.
+  Int ->
+  ST s (MutableByteArray s)
+newPinnedMutableByteArray (I# len#) =
+  ST $ \s# -> case newPinnedByteArray# len# s# of
+    (# s'#, mba# #) -> (# s'#, MutableByteArray mba# #)
+{-# INLINE newPinnedMutableByteArray #-}
+
+newUnpinnedMutableByteArray ::
+  -- | Size of the mutable array in number of bytes.
+  Int ->
+  ST s (MutableByteArray s)
+newUnpinnedMutableByteArray (I# len#) =
+  ST $ \s# -> case newByteArray# len# s# of
+    (# s'#, mba# #) -> (# s'#, MutableByteArray mba# #)
+{-# INLINE newUnpinnedMutableByteArray #-}
 
 -- | /O(1)/ - Cast a `MutableByteArray` to an immutable `ByteArray` without copy.
 --
@@ -260,6 +283,7 @@ freezeMutableByteArray :: MutableByteArray d -> ST d ByteArray
 freezeMutableByteArray (MutableByteArray mba#) =
   ST $ \s# -> case unsafeFreezeByteArray# mba# s# of
     (# s'#, ba# #) -> (# s'#, ByteArray ba# #)
+{-# INLINE freezeMutableByteArray #-}
 
 -- | Run ST action on the underlying `Ptr` that points to the beginning of the `ByteString`
 -- buffer. It is ok to use ByteString withing ST, as long as underlying pointer is never mutated or
