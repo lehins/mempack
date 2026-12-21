@@ -1331,7 +1331,7 @@ packWithMutableByteArray isPinned name len packerM = do
   filledBytes <- execStateT (runPack packerM mba) 0
   when (filledBytes /= len) $ errorFilledBytes name filledBytes len
   pure mba
-{-# INLINEABLE packWithMutableByteArray #-}
+{-# INLINE packWithMutableByteArray #-}
 
 -- | This is a critical error, therefore we are not gracefully failing this unpacking
 errorFilledBytes :: HasCallStack => [Char] -> Int -> Int -> a
@@ -1425,7 +1425,7 @@ unpackWithLeftOver name unpacker b = FailT $ pure $ runST $ runFailAggT $ unpack
 unpackLeftOverT ::
   forall a b s. (MemPack a, Buffer b, HasCallStack) => b -> FailT SomeError (ST s) (a, Int)
 unpackLeftOverT = unpackWithLeftOverT (typeName @a) unpackM
-{-# INLINEABLE unpackLeftOverT #-}
+{-# INLINE unpackLeftOverT #-}
 
 -- | Same as `unpackLeftOverT`, but unpack a value using the supplied `Unpack` action.
 --
@@ -1438,7 +1438,7 @@ unpackWithLeftOverT name unpacker b = do
   res@(_, consumedBytes) <- runStateT (runUnpack unpacker b) 0
   when (consumedBytes > len) $ errorLeftOver name consumedBytes len
   pure res
-{-# INLINEABLE unpackWithLeftOverT #-}
+{-# INLINE unpackWithLeftOverT #-}
 
 -- | This is a critical error, therefore we are not gracefully failing this unpacking
 errorLeftOver :: HasCallStack => String -> Int -> Int -> a
@@ -1456,7 +1456,7 @@ errorLeftOver name consumedBytes len =
 -- @since 0.1.0
 unpack :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Either SomeError a
 unpack = first fromMultipleErrors . runFailAgg . unpackFail
-{-# INLINEABLE unpack #-}
+{-# INLINE unpack #-}
 
 -- | Same as `unpack`, but using the supplied `Unpack` action instead of `unpackM`.
 --
@@ -1465,14 +1465,14 @@ unpackWith ::
   forall a b.
   (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> Either SomeError a
 unpackWith name unpacker = first fromMultipleErrors . runFailAgg . unpackWithFail name unpacker
-{-# INLINEABLE unpackWith #-}
+{-# INLINE unpackWith #-}
 
 -- | Same as `unpack` except fails in a `Fail` monad, instead of `Either`.
 --
 -- @since 0.1.0
 unpackFail :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> Fail SomeError a
 unpackFail = unpackWithFail (typeName @a) unpackM
-{-# INLINEABLE unpackFail #-}
+{-# INLINE unpackFail #-}
 
 -- | Same as `unpackFail`, but using the supplied `Unpack` action instead of `unpackM`.
 --
@@ -1484,7 +1484,7 @@ unpackWithFail name unpacker b = do
   (a, consumedBytes) <- unpackWithLeftOver name unpacker b
   when (consumedBytes /= len) $ unpackFailNotFullyConsumed name consumedBytes len
   pure a
-{-# INLINEABLE unpackWithFail #-}
+{-# INLINE unpackWithFail #-}
 
 unpackFailNotFullyConsumed :: Applicative m => String -> Int -> Int -> FailT SomeError m a
 unpackFailNotFullyConsumed name consumedBytes len =
@@ -1500,7 +1500,7 @@ unpackFailNotFullyConsumed name consumedBytes len =
 -- | Same as `unpackFail` except fails in any `MonadFail`, instead of `Fail`.
 unpackMonadFail :: forall a b m. (MemPack a, Buffer b, F.MonadFail m) => b -> m a
 unpackMonadFail = either (F.fail . show) pure . unpack
-{-# INLINEABLE unpackMonadFail #-}
+{-# INLINE unpackMonadFail #-}
 
 -- | Same as `unpackMonadFail`, but using the supplied `Unpack` action instead of `unpackM`.
 --
@@ -1508,14 +1508,14 @@ unpackMonadFail = either (F.fail . show) pure . unpack
 unpackWithMonadFail ::
   forall a b m. (Buffer b, F.MonadFail m) => String -> (forall s. Unpack s b a) -> b -> m a
 unpackWithMonadFail name unpacker = either (F.fail . show) pure . unpackWith name unpacker
-{-# INLINEABLE unpackWithMonadFail #-}
+{-# INLINE unpackWithMonadFail #-}
 
 -- | Same as `unpack` except throws a runtime exception upon a failure
 --
 -- @since 0.1.0
 unpackError :: forall a b. (MemPack a, Buffer b, HasCallStack) => b -> a
 unpackError = errorFail . unpackFail
-{-# INLINEABLE unpackError #-}
+{-# INLINE unpackError #-}
 
 -- | Same as `unpackError`, but using the supplied `Unpack` action instead of `unpackM`.
 --
@@ -1523,7 +1523,7 @@ unpackError = errorFail . unpackFail
 unpackWithError ::
   forall a b. (Buffer b, HasCallStack) => String -> (forall s. Unpack s b a) -> b -> a
 unpackWithError name unpacker = errorFail . unpackWithFail name unpacker
-{-# INLINEABLE unpackWithError #-}
+{-# INLINE unpackWithError #-}
 
 -- | Variable length encoding for bounded types. This type of encoding will use less
 -- memory for small values, but for larger values it will consume more memory and will be
